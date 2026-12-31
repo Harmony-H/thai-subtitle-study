@@ -467,8 +467,8 @@
       let response,body;
       if(provider==='openai'||provider==='mercury') {
         const apiUrl=provider==='mercury'?apiEndpoints.mercury.base+'/chat/completions':apiEndpoints.openai.models.replace('/models','/chat/completions');
-        const requestBody={model:model,messages:provider==='mercury'?[{role:'user',content:promptAsUserMessage(prompts)}]:[{role:'system',content:prompts.system},{role:'user',content:prompts.user}],temperature:0.2};
-        if(provider==='mercury')requestBody.max_tokens=32000;else requestBody.max_completion_tokens=32000;
+        const requestBody={model:model,messages:provider==='mercury'?[{role:'user',content:promptAsUserMessage(prompts)}]:[{role:'system',content:prompts.system},{role:'user',content:prompts.user}]};
+        if(provider==='openai'){requestBody.temperature=0.2;requestBody.max_completion_tokens=32000;}
         response=await fetch(apiUrl,{method:'POST',signal:signal,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(requestBody)});
         body=await response.json();
         const serviceName=provider==='mercury'?'Mercury':'OpenAI';
