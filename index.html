@@ -418,7 +418,7 @@
       const endpoint='https://generativelanguage.googleapis.com/v1beta/interactions';
       const geminiResult=await requestGemini(endpoint,token,model,prompts,signal);body=geminiResult.body;
       if(['in_progress','queued'].includes(body.status))body=await waitForGeminiInteraction(endpoint,token,body,signal);
-      if(body.status==='incomplete')throw new Error('Gemini 回覆未完成，請縮短字幕後再生成。');
+      if(body.status==='incomplete'){const error=new Error('Gemini 回覆未完成。');error.code='GEMINI_INCOMPLETE';error.detail=body.incomplete_details&&JSON.stringify(body.incomplete_details);throw error;}
       if(body.status==='failed')throw new Error(body.error&&body.error.message?body.error.message:'Gemini 生成失敗。');
       const outputText=extractGeminiOutputText(body);
       if(!outputText)throw new Error('Gemini 回應中找不到文字。狀態：'+(body.status||'未知')+'；欄位：'+Object.keys(body).join(', ')+'；輸出類型：'+(Array.isArray(body.outputs)?body.outputs.map(output=>output&&output.type||typeof output).join(', ')||'空':'無 outputs 欄位'));
@@ -456,11 +456,20 @@
         const skillResponse=await fetch(new URL('thai-subtitle-word-study/SKILL.md',document.baseURI),{cache:'no-cache',signal:generationController.signal});
         if(!skillResponse.ok)throw new Error('無法載入 SKILL.md（HTTP '+skillResponse.status+'）。請確認網站已部署包含技能文件的版本。');
         const skill=await skillResponse.text();if(!skill.trim())throw new Error('SKILL.md 是空檔案，無法依技能生成。');
-        const subtitleChunks=splitSubtitleChunks(subtitle);if(!subtitleChunks.length)throw new Error('字幕沒有可處理的內容。');
+        const subtitleChunks=splitSubtitleChunks(subtitle,provider==='gemini'?1200:3200,provider==='gemini'?3:8);if(!subtitleChunks.length)throw new Error('字幕沒有可處理的內容。');
         const markdownParts=[];let nextSentenceNumber=1,activeModel=model;
         for(let chunkIndex=0;chunkIndex<subtitleChunks.length;chunkIndex++) {
           setGenerationStatus('正在處理第 '+(chunkIndex+1)+' / '+subtitleChunks.length+' 個字幕區塊'+(subtitleChunks.length>1?'（每段完成後會自動接續）':'')+'…');
-          const aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,subtitleChunks[chunkIndex]),generationController.signal);
+          let aiResponse;
+          try {aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,subtitleChunks[chunkIndex]),generationController.signal);}
+          catch(error) {
+            if(provider!=='gemini'||error.code!=='GEMINI_INCOMPLETE')throw error;
+            const currentChunk=subtitleChunks[chunkIndex],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(120,Math.floor(currentChunk.length/2)),1);
+            if(smallerChunks.length<2)throw new Error('Gemini 單一字幕仍超出模型可完成的長度。請手動拆開該句，或改選輸出能力較大的模型。'+(error.detail?' API 詳細資料：'+error.detail:''));
+            subtitleChunks.splice(chunkIndex,1,...smallerChunks);
+            setGenerationStatus('Gemini 回覆未完成，已將此批拆成 '+smallerChunks.length+' 批並自動重試…');
+            chunkIndex--;continue;
+          }
           const resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
           let chunkMarkdown=String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim();
           if(chunkMarkdown==='SUBTITLE_TOO_LONG')throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊仍太長，未能完成。請再縮短或減少每批字幕內容。');
