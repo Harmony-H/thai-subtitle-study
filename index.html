@@ -124,14 +124,14 @@
       <div id="pasteActions" class="welcome-tools hidden"><button class="btn primary" id="loadPaste" type="button">載入內容</button></div>
     </section>
     <section id="reader" class="layout hidden">
-      <main><div class="reader-tools"><div id="fileName" class="fileline"></div><input id="search" class="search" type="search" placeholder="搜尋泰文或中文…" aria-label="搜尋泰文或中文"><div id="position" class="toolbar-left"></div></div><section class="video-panel" aria-label="YouTube 播放器"><p id="localVideoNotice" class="local-video-notice hidden">目前以本機檔案開啟，YouTube 可能顯示播放器錯誤 153。請關閉此頁，雙擊資料夾中的「啟動學習頁.bat」，再從新開啟的 localhost 頁面載入 Markdown。</p><div class="video-controls"><input id="videoUrl" type="url" placeholder="貼上 YouTube 影片網址" aria-label="YouTube 影片網址"><button class="btn" id="loadVideo" type="button">載入影片</button></div><iframe id="youtubePlayer" class="video-frame hidden" title="YouTube 影片播放器" allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></section><div id="content"></div></main>
+      <main><div class="reader-tools"><div id="fileName" class="fileline"></div><input id="search" class="search" type="search" placeholder="搜尋泰文或中文…" aria-label="搜尋泰文或中文"><div id="position" class="toolbar-left"></div></div><section class="video-panel" aria-label="YouTube 播放器"><p id="localVideoNotice" class="local-video-notice hidden">目前以本機檔案開啟，YouTube 可能顯示播放器錯誤 153。請關閉此頁，雙擊資料夾中的「啟動學習頁.bat」，再從新開啟的 localhost 頁面載入 Markdown。</p><div class="video-controls"><input id="videoUrl" type="url" placeholder="貼上 YouTube 影片網址" aria-label="YouTube 影片網址"><button class="btn" id="loadVideo" type="button">載入影片</button></div><div id="youtubePlayer" class="video-frame hidden" title="YouTube 影片播放器" aria-label="YouTube 影片播放器"></div></section><div id="content"></div></main>
     </section>
   </div>
   <div id="toast" class="toast hidden" role="status"></div>
   <script>
   (() => {
     const $ = id => document.getElementById(id);
-    const state = { sentences: [], index: 0, fileName: '', query: '', videoId: '' };
+    const state = { sentences: [], index: 0, fileName: '', query: '', videoId: '', player: null, playerReady: false, pendingStart: null };
     $('localVideoNotice').classList.toggle('hidden',location.protocol!=='file:');
     function timestampSeconds(value) {
       const match=String(value||'').match(/(\d{1,2}:)?(\d{1,2}):(\d{2})(?:[.,](\d+))?/);
@@ -156,9 +156,27 @@
     function playSentence(sentence) {
       if(!state.videoId)return;
       if(sentence.startSeconds==null){toast('這句沒有可用的開始時間。');return;}
-      const player=$('youtubePlayer');
-      player.src='https://www.youtube-nocookie.com/embed/'+state.videoId+'?start='+sentence.startSeconds+'&autoplay=1&rel=0';
-      player.classList.remove('hidden');
+      if(!state.playerReady){state.pendingStart=sentence.startSeconds;return;}
+      seekAndPlay(sentence.startSeconds);
+    }
+    function seekAndPlay(seconds) {
+      state.player.seekTo(seconds,true);
+      state.player.playVideo();
+    }
+    function createYoutubePlayer() {
+      if(state.player||!state.videoId)return;
+      state.player=new YT.Player('youtubePlayer',{host:'https://www.youtube-nocookie.com',videoId:state.videoId,playerVars:{rel:0,playsinline:1},events:{onReady:event=>{const frame=event.target.getIframe();frame.classList.add('video-frame');frame.title='YouTube 影片播放器';frame.referrerPolicy='strict-origin-when-cross-origin';state.playerReady=true;if(state.pendingStart!=null){const seconds=state.pendingStart;state.pendingStart=null;seekAndPlay(seconds);}}}});
+    }
+    function setVideo(id) {
+      const container=$('youtubePlayer');
+      if(state.videoId===id)return;
+      state.videoId=id;state.pendingStart=null;
+      if(!id){if(state.player)state.player.stopVideo();container.classList.add('hidden');return;}
+      container.classList.remove('hidden');
+      if(state.player){state.player.cueVideoById(id);return;}
+      if(window.YT&&window.YT.Player){createYoutubePlayer();return;}
+      window.onYouTubeIframeAPIReady=createYoutubePlayer;
+      if(!document.querySelector('script[data-youtube-iframe-api]')){const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.dataset.youtubeIframeApi='';document.head.append(script);}
     }
     const aliases = {
       number: ['#','序號','編號','no.'], word: ['泰文詞','泰文','詞','單詞','單字','詞語','泰語詞'],
@@ -253,15 +271,13 @@
     function loadText(text,name) {
       const parsed=parseMarkdown(text); if(!parsed.length){toast('沒有找到逐句標題或詞表，請確認 Markdown 格式。');return;}
       state.sentences=parsed;state.index=0;state.fileName=name||'貼上的 Markdown';state.query='';$('search').value='';$('fileName').textContent=state.fileName;
-      const videoUrl=youtubeUrlFromMarkdown(text),videoId=youtubeVideoId(videoUrl),player=$('youtubePlayer');
-      state.videoId=videoId;$('videoUrl').value=videoUrl;
-      if(videoId){player.src='https://www.youtube-nocookie.com/embed/'+videoId+'?rel=0';player.classList.remove('hidden');}
-      else {player.src='';player.classList.add('hidden');}
+      const videoUrl=youtubeUrlFromMarkdown(text),videoId=youtubeVideoId(videoUrl);
+      $('videoUrl').value=videoUrl;setVideo(videoId);
       $('welcome').classList.add('hidden');$('reader').classList.remove('hidden');render();window.scrollTo({top:0,behavior:'smooth'});
     }
     let toastTimer; function toast(msg){const t=$('toast');t.textContent=msg;t.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hidden'),3000);}
     function openFile(file) {if(!file)return;const reader=new FileReader();reader.onload=()=>loadText(String(reader.result||''),file.name);reader.onerror=()=>toast('無法讀取這個檔案。');reader.readAsText(file,'UTF-8');}
-    function loadYoutube() {const id=youtubeVideoId($('videoUrl').value);if(!id){toast('請輸入有效的 YouTube 影片網址。');return;}state.videoId=id;const player=$('youtubePlayer');player.src='https://www.youtube-nocookie.com/embed/'+id+'?rel=0';player.classList.remove('hidden');render();}
+    function loadYoutube() {const id=youtubeVideoId($('videoUrl').value);if(!id){toast('請輸入有效的 YouTube 影片網址。');return;}setVideo(id);render();}
     $('openBtn').addEventListener('click',()=>$('fileInput').click());$('welcomeOpen').addEventListener('click',()=>$('fileInput').click());$('fileInput').addEventListener('change',e=>openFile(e.target.files[0]));
     const drop=$('dropzone');$('dropzone').addEventListener('click',()=>$('fileInput').click());drop.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('fileInput').click();}});
     for(const type of ['dragenter','dragover'])drop.addEventListener(type,e=>{e.preventDefault();drop.classList.add('drag');});for(const type of ['dragleave','drop'])drop.addEventListener(type,e=>{e.preventDefault();drop.classList.remove('drag');});drop.addEventListener('drop',e=>openFile(e.dataTransfer.files[0]));
