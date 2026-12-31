@@ -4,14 +4,16 @@
 
 ## 使用方式
 
-1. 在頁面選擇 OpenAI、Claude（Anthropic）、Google AI Studio（Gemini）或 Mercury（Inception Labs），輸入自己的 API token，再從模型下拉選單挑選模型。Gemini 使用 Interactions API，目前選單提供 `gemini-3.8-flash`。
+1. 在頁面選擇 OpenAI、Claude（Anthropic）、Google AI Studio（Gemini）或 Mercury API（長庚大學），輸入該服務的 API key，按「輸入 API key 後載入模型」，再從動態取得的模型清單選擇模型。頁面不會預先固定任何服務的模型名稱。
 2. 貼上字幕，或選擇 `.vtt`、`.srt`、`.txt` 檔案。較長字幕會在瀏覽器依字幕段落分批處理，完成後合併並重新編排連續句號。
 3. 按「生成並整理學習筆記」，等待 AI 依技能文件完成逐句翻譯與詞表。分批處理可以降低單次請求過長造成截斷的機率；若 Gemini 模型本身繁忙，仍可能需要稍後再試。
 4. 按「下載 .md」保存筆記，或按「用本頁開始學習」進入逐句閱讀器。中文翻譯在閱讀器中點開才會顯示。
 
 ## Token 與資料
 
-網站不會把 token 寫入儲存空間。Token 和字幕會由目前瀏覽器直接傳送到你選擇的 AI 服務商以處理生成；請只使用你信任的裝置與 API token。此純靜態網站不提供伺服器端代理。Claude、Mercury 或其他服務的瀏覽器請求可能受服務商 CORS 設定限制；若連線被瀏覽器阻擋，請查看頁面錯誤訊息或改用其他服務。Mercury 透過 Inception Labs 的 OpenAI 相容 API 呼叫，目前選單提供 `mercury-coder-small`。
+網站不會把 API key 寫入儲存空間；key 只在目前分頁記憶體中使用。載入模型時，頁面會向所選服務的模型清單 API 發出請求；生成時，key 和字幕會由瀏覽器直接傳送到該 AI 服務。此純靜態網站不提供伺服器端代理，因此服務商的 CORS 設定可能阻擋瀏覽器請求。
+
+Mercury 使用長庚大學 Mercury API 的 OpenAI 相容介面，Base URL 為 `https://air.cgu.edu.tw/mercuryapi/v1`，模型清單與生成端點分別為 `/models` 和 `/chat/completions`。
 
 ## 部署到 GitHub Pages
 

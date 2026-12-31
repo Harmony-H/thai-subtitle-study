@@ -136,7 +136,7 @@
     <section id="welcome" class="welcome">
       <h2>字幕逐句逐詞學習</h2><p>輸入 AI API token 和泰語字幕，一頁完成生成、下載及閱讀。</p>
       <div class="workflow">
-        <section class="step"><h3>1. 選擇 AI 並輸入 API token</h3><div class="form-grid"><div class="field"><label for="provider">AI 服務</label><select id="provider"><option value="openai">OpenAI</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Google AI Studio (Gemini)</option><option value="mercury">Mercury (Inception Labs)</option></select></div><div class="field"><label for="model">模型</label><select id="model" aria-label="選擇 AI 模型"></select></div><div class="field" style="grid-column:1/-1"><label for="apiKey">API token</label><input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="貼上你自己的 API token"></div></div><p class="privacy-note">Token 只在目前分頁記憶體中使用，直接傳送給你選擇的 AI 服務，不會儲存到網站。字幕文字也會傳送給該 AI 服務處理。請勿在共用電腦使用他人的 token。</p></section>
+        <section class="step"><h3>1. 選擇 AI 並輸入 API key</h3><div class="form-grid"><div class="field"><label for="provider">AI 服務</label><select id="provider"><option value="openai">OpenAI</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Google AI Studio (Gemini)</option><option value="mercury">Mercury API（長庚大學）</option></select></div><div class="field"><label for="apiKey">API key</label><input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="輸入所選服務的 API key"></div><div class="field" style="grid-column:1/-1"><button class="btn" id="loadModels" type="button">輸入 API key 後載入模型</button><span id="modelStatus" class="help-text" role="status">模型清單會依 API key 可用權限載入。</span></div><div class="field" style="grid-column:1/-1"><label for="model">模型</label><select id="model" aria-label="選擇 AI 模型" disabled><option value="">請先輸入 API key 並載入模型</option></select></div></div><p class="privacy-note">API key 只在目前分頁記憶體中使用，直接傳送給你選擇的 AI 服務以載入模型和生成筆記，不會儲存到網站。字幕文字也會傳送給該 AI 服務處理。</p></section>
         <section class="step"><h3>2. 貼上字幕或上傳檔案</h3><div class="file-pick"><button class="btn" id="subtitleOpen" type="button">選擇字幕檔</button><input id="subtitleFile" type="file" accept=".vtt,.srt,.txt,text/vtt,application/x-subrip,text/plain" class="hidden"><span id="subtitleName" class="help-text">支援 VTT、SRT、TXT</span></div><div class="field" style="margin-top:10px"><label for="subtitleText">字幕文字</label><textarea id="subtitleText" placeholder="貼上泰語逐字稿或字幕內容…"></textarea></div></section>
         <section class="step"><h3>3. 依逐句逐詞技能生成 Markdown</h3><div class="welcome-tools" style="margin-top:0"><button class="btn primary" id="generateBtn" type="button">生成並整理學習筆記</button><button class="btn hidden" id="cancelGenerate" type="button">取消生成</button></div><div id="generationProgress" class="progress-track" aria-hidden="true"></div><div id="generationStatus" class="generation-status" role="status"></div><div id="outputActions" class="welcome-tools hidden" style="margin-top:0"><button class="btn primary" id="downloadMarkdown" type="button">下載 .md</button><button class="btn" id="readGenerated" type="button">用本頁開始學習</button></div></section>
       </div>
@@ -300,9 +300,33 @@
       $('videoUrl').value=videoUrl;setVideo(videoId);$('readerPaste').classList.add('hidden');
       $('welcome').classList.add('hidden');$('reader').classList.remove('hidden');render();window.scrollTo({top:0,behavior:'smooth'});
     }
-    const providerModels={openai:[['gpt-4.1-mini','GPT-4.1 mini'],['gpt-4.1','GPT-4.1'],['gpt-4o-mini','GPT-4o mini'],['gpt-4o','GPT-4o']],anthropic:[['claude-sonnet-4-20250514','Claude Sonnet 4'],['claude-3-7-sonnet-20250219','Claude 3.7 Sonnet'],['claude-3-5-haiku-20241022','Claude 3.5 Haiku']],gemini:[['gemini-3.8-flash','Gemini 3.8 Flash']],mercury:[['mercury-coder-small','Mercury Coder Small']]};
-    function updateModels(provider){const select=$('model');select.replaceChildren();(providerModels[provider]||providerModels.openai).forEach(item=>{const option=document.createElement('option');option.value=item[0];option.textContent=item[1];select.append(option);});}
-    let generationController=null, generatedFileName='thai-subtitle-study.md', generatedMarkdown='';
+    const apiEndpoints={openai:{models:'https://api.openai.com/v1/models'},anthropic:{models:'https://api.anthropic.com/v1/models'},gemini:{models:'https://generativelanguage.googleapis.com/v1beta/models'},mercury:{base:'https://air.cgu.edu.tw/mercuryapi/v1',models:'https://air.cgu.edu.tw/mercuryapi/v1/models'}};
+    let generationController=null, modelController=null, generatedFileName='thai-subtitle-study.md', generatedMarkdown='',loadedModelsProvider='',loadedModelsKey='';
+    function clearModels(message){const select=$('model');select.replaceChildren();const option=document.createElement('option');option.value='';option.textContent=message||'請先輸入 API key 並載入模型';select.append(option);select.disabled=true;loadedModelsProvider='';loadedModelsKey='';}
+    async function loadAvailableModels() {
+      const provider=$('provider').value,token=$('apiKey').value.trim(),status=$('modelStatus'),button=$('loadModels');
+      if(!token){status.textContent='請先輸入 API key。';clearModels();$('apiKey').focus();return;}
+      if(modelController)modelController.abort();const controller=new AbortController();modelController=controller;button.disabled=true;status.textContent='正在向 '+provider+' 載入可用模型…';clearModels('正在載入模型…');
+      try {
+        let response,body,models=[];
+        if(provider==='gemini') {
+          response=await fetch(apiEndpoints.gemini.models,{headers:{'x-goog-api-key':token},signal:controller.signal,cache:'no-store'});body=await response.json();
+          if(!response.ok)throw new Error(body.error&&body.error.message?body.error.message:'Gemini 模型清單回應 '+response.status);
+          models=(body.models||[]).filter(item=>Array.isArray(item.supportedGenerationMethods)&&item.supportedGenerationMethods.includes('generateContent')).map(item=>({id:String(item.name||'').replace(/^models\//,''),name:item.displayName||item.name}));
+        } else {
+          const endpoint=provider==='mercury'?apiEndpoints.mercury.models:apiEndpoints[provider].models;
+          const headers=provider==='anthropic'?{'x-api-key':token,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'}:{'Authorization':'Bearer '+token};
+          response=await fetch(endpoint,{headers:headers,signal:controller.signal,cache:'no-store'});body=await response.json();
+          if(!response.ok)throw new Error(body.error&&body.error.message?body.error.message:provider+' 模型清單回應 '+response.status);
+          models=(body.data||[]).map(item=>({id:String(item.id||''),name:item.id||''})).filter(item=>item.id);
+        }
+        if(!models.length)throw new Error('這個 API key 沒有回傳可用模型，請檢查 key 權限或服務設定。');
+        models.sort((a,b)=>a.id.localeCompare(b.id));const select=$('model');select.replaceChildren();
+        for(const item of models){const option=document.createElement('option');option.value=item.id;option.textContent=item.name;select.append(option);}
+        select.disabled=false;loadedModelsProvider=provider;loadedModelsKey=token;status.textContent='已載入 '+models.length+' 個可用模型。';
+      } catch(error) {if(error.name==='AbortError')return;clearModels('模型載入失敗');status.textContent=/Failed to fetch|NetworkError|Load failed/i.test(error.message)?'連線失敗，請確認網路及服務商 CORS 設定。':error.message;}
+      finally {if(modelController===controller){button.disabled=false;modelController=null;}}
+    }
     function setGenerationStatus(message,isError) {const node=$('generationStatus');node.textContent=message;node.classList.toggle('error',Boolean(isError));}
     function safeFileName(name) {let base=String(name||'泰語逐句逐詞學習').replace(/\.(vtt|srt|txt|md|markdown)$/i,'').replace(/[<>:"|?*]/g,'_').split('/').join('_').split(String.fromCharCode(92)).join('_').replace(/[\u0000-\u001f]/g,'').trim();return (base||'泰語逐句逐詞學習')+'.md';}
     function generationPrompts(skill,subtitle) {
@@ -336,8 +360,7 @@
     }
     function waitForRetry(milliseconds,signal) {return new Promise((resolve,reject)=>{if(signal.aborted){reject(new DOMException('已取消生成。','AbortError'));return;}const timer=setTimeout(done,milliseconds);function done(){signal.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal.removeEventListener('abort',cancel);reject(new DOMException('已取消生成。','AbortError'));}signal.addEventListener('abort',cancel,{once:true});});}
     async function requestGemini(endpoint,token,model,prompts,signal) {
-      const modelsToTry=providerModels.gemini.map(item=>item[0]).filter(candidate=>candidate!==model);
-      modelsToTry.unshift(model);let lastTemporaryError='';
+      const modelsToTry=[model];let lastTemporaryError='';
       for(let modelIndex=0;modelIndex<modelsToTry.length;modelIndex++) {
         const activeModel=modelsToTry[modelIndex];
         for(let attempt=0;attempt<2;attempt++) {
@@ -356,13 +379,13 @@
         }
         if(modelIndex<modelsToTry.length-1)setGenerationStatus('Gemini '+activeModel+' 仍忙碌，正在改用 '+modelsToTry[modelIndex+1]+'…');
       }
-      if(modelsToTry.length===1)throw new Error('Gemini 3.8 Flash 目前繁忙或此 API 專案暫時無法使用該模型。請稍候再試，並到 Google AI Studio 確認專案的模型存取狀態。詳細資訊：'+lastTemporaryError);
+      if(modelsToTry.length===1)throw new Error('所選 Gemini 模型目前繁忙或暫時無法使用。請稍候再試，或在 Google AI Studio 確認此 API 專案的模型存取狀態。詳細資訊：'+lastTemporaryError);
       throw new Error('Gemini 所選模型及備用模型目前都無法使用。請稍候再試。詳細資訊：'+lastTemporaryError);
     }
     async function requestAI(provider,model,token,prompts,signal) {
       let response,body;
       if(provider==='openai'||provider==='mercury') {
-        const apiUrl=provider==='mercury'?'https://api.inceptionlabs.ai/v1/chat/completions':'https://api.openai.com/v1/chat/completions';
+        const apiUrl=provider==='mercury'?apiEndpoints.mercury.base+'/chat/completions':apiEndpoints.openai.models.replace('/models','/chat/completions');
         const requestBody={model:model,messages:[{role:'system',content:prompts.system},{role:'user',content:prompts.user}],temperature:0.2};
         if(provider==='mercury')requestBody.max_tokens=32000;else requestBody.max_completion_tokens=32000;
         response=await fetch(apiUrl,{method:'POST',signal:signal,headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(requestBody)});
@@ -396,6 +419,7 @@
     async function generateMarkdown() {
       const token=$('apiKey').value.trim(),subtitle=$('subtitleText').value.trim(),model=$('model').value.trim(),provider=$('provider').value;
       if(!token){setGenerationStatus('請先輸入 '+(provider==='anthropic'?'Anthropic':provider==='gemini'?'Google AI Studio':provider==='mercury'?'Mercury':'OpenAI')+' API token。',true);$('apiKey').focus();return;}
+      if(loadedModelsProvider!==provider||loadedModelsKey!==token){setGenerationStatus('請先輸入目前服務的 API key 並按「載入模型」。',true);clearModels();$('loadModels').focus();return;}
       if(!subtitle){setGenerationStatus('請先貼上字幕或選擇字幕檔。',true);$('subtitleText').focus();return;}
       if(!model){setGenerationStatus('請選擇 AI 模型。',true);$('model').focus();return;}
       $('generateBtn').disabled=true;$('cancelGenerate').classList.remove('hidden');$('generationProgress').classList.add('active');$('outputActions').classList.add('hidden');generatedMarkdown='';setGenerationStatus('正在讀取 SKILL.md 並整理字幕…');
@@ -445,8 +469,10 @@
     let toastTimer; function toast(msg){const t=$('toast');t.textContent=msg;t.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hidden'),3500);}
     function openFile(file) {if(!file)return;const reader=new FileReader();reader.onload=()=>loadText(String(reader.result||''),file.name);reader.onerror=()=>toast('無法讀取這個檔案。');reader.readAsText(file,'UTF-8');}
     function loadYoutube() {const id=youtubeVideoId($('videoUrl').value);if(!id){toast('請輸入有效的 YouTube 影片網址。');return;}setVideo(id);render();}
-    updateModels($('provider').value);
-    $('provider').addEventListener('change',e=>updateModels(e.target.value));
+    clearModels();
+    $('provider').addEventListener('change',()=>{if(modelController)modelController.abort();clearModels();$('modelStatus').textContent='服務已切換，請輸入該服務的 API key 並載入模型。';});
+    $('apiKey').addEventListener('input',()=>{if(modelController)modelController.abort();clearModels();$('modelStatus').textContent='API key 已變更，請重新載入模型。';});
+    $('loadModels').addEventListener('click',loadAvailableModels);
     $('generateBtn').addEventListener('click',generateMarkdown);
     $('cancelGenerate').addEventListener('click',()=>{if(generationController)generationController.abort();});
     $('downloadMarkdown').addEventListener('click',downloadGenerated);
