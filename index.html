@@ -332,7 +332,7 @@
         return (body.content||[]).filter(part=>part.type==='text').map(part=>part.text).join('\n');
       }
       const endpoint='https://generativelanguage.googleapis.com/v1beta/interactions';
-      response=await fetch(endpoint,{method:'POST',signal:signal,headers:{'x-goog-api-key':token,'Content-Type':'application/json'},body:JSON.stringify({model:model,system_instruction:prompts.system,input:prompts.user,max_output_tokens:32000})});
+      response=await fetch(endpoint,{method:'POST',signal:signal,headers:{'x-goog-api-key':token,'Content-Type':'application/json'},body:JSON.stringify({model:model,system_instruction:prompts.system,input:prompts.user})});
       body=await response.json();
       if(!response.ok)throw new Error(body.error&&body.error.message?body.error.message:'Gemini API 回應 '+response.status);
       if(body.status==='incomplete')throw new Error('Gemini 回覆未完成，請縮短字幕後再生成。');
