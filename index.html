@@ -532,10 +532,11 @@
         let activeModel=model;
         while(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length) {
           for(const chunk of generationCheckpoint.chunks)if(typeof chunk.rawMarkdown!=='string')chunk.rawMarkdown='';
-          const pending=generationCheckpoint.chunks.slice(generationCheckpoint.nextChunk).filter(chunk=>!chunk.markdown&&!chunk.rawMarkdown).slice(0,2);
+          const parallelLimit=provider==='mercury'?1:2;
+          const pending=generationCheckpoint.chunks.slice(generationCheckpoint.nextChunk).filter(chunk=>!chunk.markdown&&!chunk.rawMarkdown).slice(0,parallelLimit);
           if(pending.length) {
             const startIndex=generationCheckpoint.chunks.indexOf(pending[0]);
-            setGenerationStatus('正在並行處理第 '+(startIndex+1)+'–'+(startIndex+pending.length)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊（每輪最多 2 批）…');
+            setGenerationStatus(provider==='mercury'?'正在依序處理第 '+(startIndex+1)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊（Mercury API 單批請求）…':'正在並行處理第 '+(startIndex+1)+'–'+(startIndex+pending.length)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊（每輪最多 2 批）…');
             const outcomes=await Promise.allSettled(pending.map(chunk=>generateChunkResult(provider,activeModel,token,skill,chunk.subtitle,generationController.signal)));
             let fatalError=null;
             for(let i=0;i<outcomes.length;i++) {
@@ -566,6 +567,7 @@
             generationCheckpoint.nextChunk++;
             persistGenerationCheckpoint();
           }
+          if(provider==='mercury'&&generationCheckpoint.nextChunk<generationCheckpoint.chunks.length)await waitForRetry(700,generationController.signal);
         }
         let markdown=generationCheckpoint.chunks.map(chunk=>chunk.markdown).join('\n\n');
         if(markdown==='SUBTITLE_TOO_LONG')throw new Error('字幕太長，AI 無法在一次回覆中完成。請分段輸入字幕後再生成。');
@@ -587,7 +589,7 @@
       } catch(error) {
         const preserved=generationCheckpoint&&generationCheckpoint.nextChunk?' 已完成的 '+generationCheckpoint.nextChunk+' 個字幕區塊已保留；再按「生成並整理學習筆記」只會接續未完成部分。':'';
         if(error.name==='AbortError')setGenerationStatus('已取消生成。'+preserved);
-        else if(/Failed to fetch|NetworkError|Load failed/i.test(error.message))setGenerationStatus('連線失敗。請確認網路、API token 與服務商的瀏覽器 CORS 設定；靜態 GitHub Pages 直接呼叫 API 時可能受瀏覽器跨來源限制。詳細資訊：'+error.message+preserved,true);
+        else if(/Failed to fetch|NetworkError|Load failed/i.test(error.message))setGenerationStatus(provider==='mercury'?'Mercury API 連線中斷。已改為單批順序請求；請重新生成未完成區塊。若仍失敗，請縮短字幕或稍後再試。詳細資訊：'+error.message+preserved:'連線失敗。請確認網路、API token 與服務商的瀏覽器 CORS 設定；靜態 GitHub Pages 直接呼叫 API 時可能受瀏覽器跨來源限制。詳細資訊：'+error.message+preserved,true);
         else setGenerationStatus((error.message||'生成失敗，請稍後重試。')+preserved,true);
       } finally {generationController=null;$('generateBtn').disabled=false;$('cancelGenerate').classList.add('hidden');$('generationProgress').classList.remove('active');}
     }
