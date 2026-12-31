@@ -359,6 +359,11 @@
       let count=0;const text=markdown.replace(/^(\s{0,3}#{1,4}\s*第\s*)\d+(\s*句)/gm,(whole,prefix,suffix)=>prefix+(firstNumber+count++)+suffix);
       if(!count)throw new Error('回覆沒有符合「### 第 N 句」格式的標題。');return {markdown:text,count:count};
     }
+    const requiredWordColumns=['#','泰文詞','本句意思','其他常見意思／用法','RTGS 拼音','聲調','泰文拼讀規則','簡單例句（泰／中）','複合詞拆解'];
+    function hasFixedWordTable(markdown) {
+      const headers=markdown.split(/\r?\n/).filter(line=>line.trim().startsWith('|')&&line.includes('泰文詞'));
+      return headers.length>0&&headers.every(line=>{const cells=splitRow(line).map(norm);return cells.length===requiredWordColumns.length&&cells.every((cell,index)=>cell===norm(requiredWordColumns[index]));});
+    }
     function waitForRetry(milliseconds,signal) {return new Promise((resolve,reject)=>{if(signal.aborted){reject(new DOMException('已取消生成。','AbortError'));return;}const timer=setTimeout(done,milliseconds);function done(){signal.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal.removeEventListener('abort',cancel);reject(new DOMException('已取消生成。','AbortError'));}signal.addEventListener('abort',cancel,{once:true});});}
     async function requestGemini(endpoint,token,model,prompts,signal) {
       const modelsToTry=[model];let lastTemporaryError='';
@@ -487,6 +492,17 @@
             resultModel=retryModel;
             if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊重試後仍缺少「### 第 N 句」標題。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
           }
+          if(!hasFixedWordTable(chunkMarkdown)) {
+            setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊的詞表欄名或順序不符合固定九欄，正在只重做這一批…');
+            const retryPrompts=generationPrompts(skill,subtitleChunks[chunkIndex]);
+            retryPrompts.user+='\n\n【固定欄位格式重試】請重新輸出此字幕區塊的完整筆記。每句詞表必須使用以下完全相同的 9 欄，順序不可改、不可合併、不可增減；分隔列也必須剛好有 9 格：\n| '+requiredWordColumns.join(' | ')+' |\n|'+requiredWordColumns.map(()=> '---').join('|')+'|';
+            const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
+            const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
+            chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
+            if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
+            resultModel=retryModel;
+            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)||!hasFixedWordTable(chunkMarkdown))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊重試後，仍未符合句標題或 SKILL.md 固定九欄格式。');
+          }
           if(provider==='gemini'&&resultModel!==activeModel){$('model').value=resultModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+resultModel+'。');}
           activeModel=resultModel;
           const numbered=renumberChunkSentences(chunkMarkdown,nextSentenceNumber);markdownParts.push(numbered.markdown);nextSentenceNumber+=numbered.count;
@@ -496,9 +512,7 @@
         if(markdown==='SUBTITLE_TOO_LONG')throw new Error('字幕太長，AI 無法在一次回覆中完成。請分段輸入字幕後再生成。');
         if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(markdown))throw new Error('AI 回覆沒有符合格式的「第 N 句」標題。請重試或縮短字幕。');
         if(!/\|[^\n]*泰文詞[^\n]*\|/.test(markdown))throw new Error('AI 回覆缺少固定詞表欄位，未提供下載。請重試。');
-        const requiredColumns=['#','泰文詞','本句意思','其他常見意思／用法','RTGS 拼音','聲調','泰文拼讀規則','簡單例句（泰／中）','複合詞拆解'];
-        const tableHeaders=markdown.split(/\r?\n/).filter(line=>line.trim().startsWith('|')&&line.includes('泰文詞'));
-        if(!tableHeaders.length||tableHeaders.some(line=>!requiredColumns.every(column=>line.includes(column))))throw new Error('詞表欄位和 SKILL.md 的固定九欄格式不符，未提供下載。請重新生成。');
+        if(!hasFixedWordTable(markdown))throw new Error('詞表欄位和 SKILL.md 的固定九欄格式不符，未提供下載。請重新生成。');
         const headings=Array.from(markdown.matchAll(/^\s{0,3}#{1,4}\s*第\s*(\d+)\s*句/gm));
         if(headings.some((item,index)=>Number(item[1])!==index+1))throw new Error('句號必須從第 1 句開始連續排列；請重新生成或縮短字幕。');
         const checkedSentences=parseMarkdown(markdown);
