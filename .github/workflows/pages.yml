@@ -31,6 +31,8 @@ jobs:
         run: |
           mkdir _site
           cp index.html _site/index.html
+          mkdir -p _site/thai-subtitle-word-study
+          cp thai-subtitle-word-study/SKILL.md _site/thai-subtitle-word-study/SKILL.md
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
