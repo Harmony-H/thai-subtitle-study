@@ -4,9 +4,9 @@
 
 ## 使用方式
 
-1. 在頁面選擇 OpenAI、Claude（Anthropic）、Google AI Studio（Gemini）或 Mercury（Inception Labs），輸入自己的 API token，再從模型下拉選單挑選模型。Gemini 使用 Interactions API，選單提供 `gemini-3.8-flash`、`gemini-2.5-flash` 與 `gemini-2.0-flash`；若選取模型遇到暫時性高流量，頁面會自動嘗試其餘 Gemini 模型。
-2. 貼上字幕，或選擇 `.vtt`、`.srt`、`.txt` 檔案。
-3. 按「生成並整理學習筆記」，等待 AI 依技能文件完成逐句翻譯與詞表。
+1. 在頁面選擇 OpenAI、Claude（Anthropic）、Google AI Studio（Gemini）或 Mercury（Inception Labs），輸入自己的 API token，再從模型下拉選單挑選模型。Gemini 使用 Interactions API，目前選單提供 `gemini-3.8-flash`。
+2. 貼上字幕，或選擇 `.vtt`、`.srt`、`.txt` 檔案。較長字幕會在瀏覽器依字幕段落分批處理，完成後合併並重新編排連續句號。
+3. 按「生成並整理學習筆記」，等待 AI 依技能文件完成逐句翻譯與詞表。分批處理可以降低單次請求過長造成截斷的機率；若 Gemini 模型本身繁忙，仍可能需要稍後再試。
 4. 按「下載 .md」保存筆記，或按「用本頁開始學習」進入逐句閱讀器。中文翻譯在閱讀器中點開才會顯示。
 
 ## Token 與資料
