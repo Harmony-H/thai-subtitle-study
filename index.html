@@ -357,7 +357,7 @@
     }
     function renumberChunkSentences(markdown,firstNumber) {
       let count=0;const text=markdown.replace(/^(\s{0,3}#{1,4}\s*第\s*)\d+(\s*句)/gm,(whole,prefix,suffix)=>prefix+(firstNumber+count++)+suffix);
-      if(!count)throw new Error('某個字幕區塊沒有生成「第 N 句」標題。');return {markdown:text,count:count};
+      if(!count)throw new Error('回覆沒有符合「### 第 N 句」格式的標題。');return {markdown:text,count:count};
     }
     function waitForRetry(milliseconds,signal) {return new Promise((resolve,reject)=>{if(signal.aborted){reject(new DOMException('已取消生成。','AbortError'));return;}const timer=setTimeout(done,milliseconds);function done(){signal.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal.removeEventListener('abort',cancel);reject(new DOMException('已取消生成。','AbortError'));}signal.addEventListener('abort',cancel,{once:true});});}
     async function requestGemini(endpoint,token,model,prompts,signal) {
@@ -470,9 +470,20 @@
             setGenerationStatus('Gemini 回覆未完成，已將此批拆成 '+smallerChunks.length+' 批並自動重試…');
             chunkIndex--;continue;
           }
-          const resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
+          let resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
           let chunkMarkdown=String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim();
           if(chunkMarkdown==='SUBTITLE_TOO_LONG')throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊仍太長，未能完成。請再縮短或減少每批字幕內容。');
+          if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
+            setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊漏了句標題，正在要求 AI 按固定格式重試…');
+            const retryPrompts=generationPrompts(skill,subtitleChunks[chunkIndex]);
+            retryPrompts.user+='\n\n【格式重試】上一個回覆沒有任何「第 N 句」標題。請重新完整分析這個字幕區塊，嚴格照技能格式輸出；第一行必須是「### 第 1 句」或「### 第 1 句｜時間範圍」，不可輸出前言、程式碼圍欄或其他標題。';
+            const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
+            const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
+            chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
+            if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
+            resultModel=retryModel;
+            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊重試後仍缺少「### 第 N 句」標題。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
+          }
           if(provider==='gemini'&&resultModel!==activeModel){$('model').value=resultModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+resultModel+'。');}
           activeModel=resultModel;
           const numbered=renumberChunkSentences(chunkMarkdown,nextSentenceNumber);markdownParts.push(numbered.markdown);nextSentenceNumber+=numbered.count;
