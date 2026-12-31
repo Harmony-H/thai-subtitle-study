@@ -384,7 +384,7 @@
         }
       } else retryChunks=splitSubtitleChunks(currentChunk.subtitle,Math.max(1,Math.floor(currentChunk.subtitle.length/2)),1);
       if(retryChunks.length<2||retryChunks.some(part=>part.length>=currentChunk.subtitle.length))return false;
-      checkpoint.chunks.splice(index,1,...retryChunks.map(subtitle=>({subtitle,markdown:'',timeRange:subtitleChunkTimeRange(subtitle)})));
+      checkpoint.chunks.splice(index,1,...retryChunks.map(subtitle=>({subtitle,markdown:'',rawMarkdown:'',timeRange:subtitleChunkTimeRange(subtitle)})));
       persistGenerationCheckpoint();
       setGenerationStatus(reason+'，已將第 '+(index+1)+' 批拆成 '+retryChunks.length+' 批並自動重試…');
       return true;
@@ -398,6 +398,35 @@
     function hasFixedWordTable(markdown) {
       const headers=markdown.split(/\r?\n/).filter(line=>line.trim().startsWith('|')&&line.includes('泰文詞'));
       return headers.length>0&&headers.every(line=>{const cells=splitRow(line).map(norm);return cells.length===requiredWordColumns.length&&cells.every((cell,index)=>cell===norm(requiredWordColumns[index]));});
+    }
+    async function generateChunkResult(provider,model,token,skill,subtitle,signal) {
+      let response;
+      try{response=await requestAI(provider,model,token,generationPrompts(skill,subtitle),signal);}
+      catch(error){if(provider!=='gemini'||error.code!=='GEMINI_INCOMPLETE')throw error;return {splitReason:'Gemini 回覆未完成'};}
+      let resultModel=response&&typeof response==='object'?response.model:model;
+      let markdown=String(response&&typeof response==='object'?response.text:response).trim();
+      if(markdown==='SUBTITLE_TOO_LONG')return {splitReason:'AI 回覆字幕區塊過長'};
+      if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(markdown)) {
+        setGenerationStatus('字幕區塊格式不完整，正在重試該批…');
+        const prompts=generationPrompts(skill,subtitle);
+        prompts.user+='\n\n【格式重試】第一行必須是「### 第 1 句」或「### 第 1 句｜時間範圍」，每句要含泰文原文、中文翻譯及技能指定的逐詞表。只輸出 Markdown。';
+        response=await requestAI(provider,model,token,prompts,signal);
+        resultModel=response&&typeof response==='object'?response.model:model;
+        markdown=String(response&&typeof response==='object'?response.text:response).trim();
+        if(provider==='gemini'&&resultModel!==model){$('model').value=resultModel;toast('Gemini '+model+' 忙碌，已改用 '+resultModel+'。');}
+        if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(markdown))return {splitReason:'重試後仍缺少句標題',preview:markdown.slice(0,180).replace(/\s+/g,' ')};
+      }
+      if(!hasFixedWordTable(markdown)) {
+        setGenerationStatus('字幕區塊詞表格式不完整，正在重試該批…');
+        const prompts=generationPrompts(skill,subtitle);
+        prompts.user+='\n\n【固定欄位格式重試】請重新輸出此字幕區塊的完整筆記。每句詞表必須使用以下完全相同的 9 欄，順序不可改、不可合併、不可增減：\n| '+requiredWordColumns.join(' | ')+' |\n|'+requiredWordColumns.map(()=> '---').join('|')+'|';
+        response=await requestAI(provider,model,token,prompts,signal);
+        resultModel=response&&typeof response==='object'?response.model:model;
+        markdown=String(response&&typeof response==='object'?response.text:response).trim();
+        if(provider==='gemini'&&resultModel!==model){$('model').value=resultModel;toast('Gemini '+model+' 忙碌，已改用 '+resultModel+'。');}
+        if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(markdown)||!hasFixedWordTable(markdown))return {splitReason:'重試後仍不符合句標題或九欄詞表格式'};
+      }
+      return {markdown,model:resultModel};
     }
     function waitForRetry(milliseconds,signal) {return new Promise((resolve,reject)=>{if(signal.aborted){reject(new DOMException('已取消生成。','AbortError'));return;}const timer=setTimeout(done,milliseconds);function done(){signal.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal.removeEventListener('abort',cancel);reject(new DOMException('已取消生成。','AbortError'));}signal.addEventListener('abort',cancel,{once:true});});}
     async function requestGemini(endpoint,token,model,prompts,signal) {
@@ -498,61 +527,45 @@
         const skillResponse=await fetch(new URL('thai-subtitle-word-study/SKILL.md',document.baseURI),{cache:'no-cache',signal:generationController.signal});
         if(!skillResponse.ok)throw new Error('無法載入 SKILL.md（HTTP '+skillResponse.status+'）。請確認網站已部署包含技能文件的版本。');
         const skill=await skillResponse.text();if(!skill.trim())throw new Error('SKILL.md 是空檔案，無法依技能生成。');
-        if(!generationCheckpoint){const initialChunks=splitSubtitleChunks(subtitle,provider==='gemini'?1200:3200,provider==='gemini'?3:8);if(!initialChunks.length)throw new Error('字幕沒有可處理的內容。');generationCheckpoint={provider,subtitle,chunks:initialChunks.map(text=>({subtitle:text,markdown:'',timeRange:subtitleChunkTimeRange(text)})),nextChunk:0};persistGenerationCheckpoint();}
+        if(!generationCheckpoint){const initialChunks=splitSubtitleChunks(subtitle,provider==='gemini'?1200:3200,provider==='gemini'?3:8);if(!initialChunks.length)throw new Error('字幕沒有可處理的內容。');generationCheckpoint={provider,subtitle,chunks:initialChunks.map(text=>({subtitle:text,markdown:'',rawMarkdown:'',timeRange:subtitleChunkTimeRange(text)})),nextChunk:0};persistGenerationCheckpoint();}
         generationCheckpoint.provider=provider;persistGenerationCheckpoint();
         let activeModel=model;
         while(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length) {
-          const chunkIndex=generationCheckpoint.nextChunk,currentChunk=generationCheckpoint.chunks[chunkIndex];
-          setGenerationStatus('正在處理第 '+(chunkIndex+1)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊'+(chunkIndex>0?'（已保留之前完成的區塊）':'')+'…');
-          let aiResponse,splitReason='';
-          try {aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,currentChunk.subtitle),generationController.signal);}
-          catch(error) {
-            if(provider!=='gemini'||error.code!=='GEMINI_INCOMPLETE')throw error;
-            splitReason='Gemini 回覆未完成';
-          }
-          if(!splitReason&&String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim()==='SUBTITLE_TOO_LONG')splitReason='AI 回覆字幕區塊過長';
-          if(splitReason) {
-            if(!splitMalformedChunk(generationCheckpoint,chunkIndex,splitReason))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法按字幕句界再拆小，之前完成的區塊已保留。請改用較高輸出上限的模型或修正這段字幕後重試。');
-            continue;
-          }
-          let resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
-          let chunkMarkdown=String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim();
-          if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
-            setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊漏了句標題，正在要求 AI 按固定格式重試…');
-            const retryPrompts=generationPrompts(skill,currentChunk.subtitle);
-            retryPrompts.user+='\n\n【格式重試】上一個回覆沒有任何「第 N 句」標題。請重新完整分析這個字幕區塊，嚴格照技能格式輸出；第一行必須是「### 第 1 句」或「### 第 1 句｜時間範圍」，不可輸出前言、程式碼圍欄或其他標題。';
-            const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
-            const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
-            chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
-            if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
-            resultModel=retryModel;
-            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
-              if(splitMalformedChunk(generationCheckpoint,chunkIndex,'句標題重試後仍缺少固定格式'))continue;
-              throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，但重試後仍缺少「### 第 N 句」標題。請縮短字幕或手動分段後重試。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
+          for(const chunk of generationCheckpoint.chunks)if(typeof chunk.rawMarkdown!=='string')chunk.rawMarkdown='';
+          const pending=generationCheckpoint.chunks.slice(generationCheckpoint.nextChunk).filter(chunk=>!chunk.markdown&&!chunk.rawMarkdown).slice(0,2);
+          if(pending.length) {
+            const startIndex=generationCheckpoint.chunks.indexOf(pending[0]);
+            setGenerationStatus('正在並行處理第 '+(startIndex+1)+'–'+(startIndex+pending.length)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊（每輪最多 2 批）…');
+            const outcomes=await Promise.allSettled(pending.map(chunk=>generateChunkResult(provider,activeModel,token,skill,chunk.subtitle,generationController.signal)));
+            let fatalError=null;
+            for(let i=0;i<outcomes.length;i++) {
+              const chunk=pending[i],outcome=outcomes[i];
+              if(outcome.status==='rejected'){fatalError=fatalError||outcome.reason;continue;}
+              const result=outcome.value;
+              if(result.splitReason) {
+                const currentIndex=generationCheckpoint.chunks.indexOf(chunk);
+                if(currentIndex<0||!splitMalformedChunk(generationCheckpoint,currentIndex,result.splitReason))fatalError=fatalError||new Error('第 '+(currentIndex+1)+' 個字幕區塊已無法再拆小，已完成的區塊仍會保留。請縮短字幕或手動分段後重試。');
+                continue;
+              }
+              chunk.rawMarkdown=result.markdown;
+              chunk.resultModel=result.model;
+              if(provider==='gemini'&&result.model!==activeModel){$('model').value=result.model;toast('Gemini '+activeModel+' 忙碌，已改用 '+result.model+'。');}
+              activeModel=result.model||activeModel;
             }
+            persistGenerationCheckpoint();
+            if(fatalError)throw fatalError;
           }
-          if(!hasFixedWordTable(chunkMarkdown)) {
-            setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊的詞表欄名或順序不符合固定九欄，正在只重做這一批…');
-            const retryPrompts=generationPrompts(skill,currentChunk.subtitle);
-            retryPrompts.user+='\n\n【固定欄位格式重試】請重新輸出此字幕區塊的完整筆記。每句詞表必須使用以下完全相同的 9 欄，順序不可改、不可合併、不可增減；分隔列也必須剛好有 9 格：\n| '+requiredWordColumns.join(' | ')+' |\n|'+requiredWordColumns.map(()=> '---').join('|')+'|';
-            const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
-            const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
-            chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
-            if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
-            resultModel=retryModel;
-            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)||!hasFixedWordTable(chunkMarkdown)) {
-              if(splitMalformedChunk(generationCheckpoint,chunkIndex,'句標題或固定九欄格式重試後仍不符合'))continue;
-              throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，重試後仍未符合句標題或 SKILL.md 固定九欄格式。請縮短字幕或手動分段後重試。');
-            }
+          while(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length) {
+            const chunk=generationCheckpoint.chunks[generationCheckpoint.nextChunk];
+            if(chunk.markdown){generationCheckpoint.nextChunk++;continue;}
+            if(!chunk.rawMarkdown)break;
+            const firstNumber=1+generationCheckpoint.chunks.slice(0,generationCheckpoint.nextChunk).reduce((total,item)=>total+markdownSentenceCount(item.markdown),0);
+            const numbered=renumberChunkSentences(chunk.rawMarkdown,firstNumber);
+            chunk.markdown=numbered.markdown+'\n\n> 字幕區塊時間片段：'+chunk.timeRange;
+            chunk.rawMarkdown='';
+            generationCheckpoint.nextChunk++;
+            persistGenerationCheckpoint();
           }
-          if(provider==='gemini'&&resultModel!==activeModel){$('model').value=resultModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+resultModel+'。');}
-          activeModel=resultModel;
-          const nextSentenceNumber=1+generationCheckpoint.chunks.slice(0,chunkIndex).reduce((total,chunk)=>total+markdownSentenceCount(chunk.markdown),0);
-          const numbered=renumberChunkSentences(chunkMarkdown,nextSentenceNumber);
-          currentChunk.markdown=numbered.markdown+'\n\n> 字幕區塊時間片段：'+currentChunk.timeRange;
-          generationCheckpoint.nextChunk=chunkIndex+1;
-          persistGenerationCheckpoint();
-          if(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length)await waitForRetry(700,generationController.signal);
         }
         let markdown=generationCheckpoint.chunks.map(chunk=>chunk.markdown).join('\n\n');
         if(markdown==='SUBTITLE_TOO_LONG')throw new Error('字幕太長，AI 無法在一次回覆中完成。請分段輸入字幕後再生成。');
