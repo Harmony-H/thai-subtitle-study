@@ -300,7 +300,7 @@
       $('videoUrl').value=videoUrl;setVideo(videoId);$('readerPaste').classList.add('hidden');
       $('welcome').classList.add('hidden');$('reader').classList.remove('hidden');render();window.scrollTo({top:0,behavior:'smooth'});
     }
-    const providerModels={openai:[['gpt-4.1-mini','GPT-4.1 mini'],['gpt-4.1','GPT-4.1'],['gpt-4o-mini','GPT-4o mini'],['gpt-4o','GPT-4o']],anthropic:[['claude-sonnet-4-20250514','Claude Sonnet 4'],['claude-3-7-sonnet-20250219','Claude 3.7 Sonnet'],['claude-3-5-haiku-20241022','Claude 3.5 Haiku']],gemini:[['gemini-2.5-flash','Gemini 2.5 Flash'],['gemini-2.5-pro','Gemini 2.5 Pro'],['gemini-2.0-flash','Gemini 2.0 Flash']],mercury:[['mercury-coder-small','Mercury Coder Small']]};
+    const providerModels={openai:[['gpt-4.1-mini','GPT-4.1 mini'],['gpt-4.1','GPT-4.1'],['gpt-4o-mini','GPT-4o mini'],['gpt-4o','GPT-4o']],anthropic:[['claude-sonnet-4-20250514','Claude Sonnet 4'],['claude-3-7-sonnet-20250219','Claude 3.7 Sonnet'],['claude-3-5-haiku-20241022','Claude 3.5 Haiku']],gemini:[['gemini-3.8-flash','Gemini 3.8 Flash']],mercury:[['mercury-coder-small','Mercury Coder Small']]};
     function updateModels(provider){const select=$('model');select.replaceChildren();(providerModels[provider]||providerModels.openai).forEach(item=>{const option=document.createElement('option');option.value=item[0];option.textContent=item[1];select.append(option);});}
     let generationController=null, generatedFileName='thai-subtitle-study.md', generatedMarkdown='';
     function setGenerationStatus(message,isError) {const node=$('generationStatus');node.textContent=message;node.classList.toggle('error',Boolean(isError));}
@@ -331,13 +331,15 @@
         if(body.stop_reason==='max_tokens')throw new Error('字幕內容超出單次生成長度，請縮短字幕後再生成。');
         return (body.content||[]).filter(part=>part.type==='text').map(part=>part.text).join('\n');
       }
-      const endpoint='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent';
-      response=await fetch(endpoint,{method:'POST',signal:signal,headers:{'x-goog-api-key':token,'Content-Type':'application/json'},body:JSON.stringify({systemInstruction:{parts:[{text:prompts.system}]},contents:[{role:'user',parts:[{text:prompts.user}]}],generationConfig:{maxOutputTokens:32000,temperature:0.2}})});
+      const endpoint='https://generativelanguage.googleapis.com/v1beta/interactions';
+      response=await fetch(endpoint,{method:'POST',signal:signal,headers:{'x-goog-api-key':token,'Content-Type':'application/json'},body:JSON.stringify({model:model,system_instruction:prompts.system,input:prompts.user,max_output_tokens:32000})});
       body=await response.json();
       if(!response.ok)throw new Error(body.error&&body.error.message?body.error.message:'Gemini API 回應 '+response.status);
-      const candidate=body.candidates&&body.candidates[0];if(!candidate)throw new Error('Gemini 沒有回傳文字內容。');
-      if(candidate.finishReason==='MAX_TOKENS')throw new Error('字幕內容超出單次生成長度，請縮短字幕後再生成。');
-      return (candidate.content&&candidate.content.parts||[]).filter(part=>part.text).map(part=>part.text).join('\n');
+      if(body.status==='incomplete')throw new Error('Gemini 回覆未完成，請縮短字幕後再生成。');
+      if(body.status==='failed')throw new Error(body.error&&body.error.message?body.error.message:'Gemini 生成失敗。');
+      const outputText=(body.outputs||[]).filter(output=>output.type==='text'&&output.text).map(output=>output.text).join('\n');
+      if(!outputText)throw new Error('Gemini Interactions API 沒有回傳文字內容。');
+      return outputText;
     }
     function downloadGenerated() {
       const text=generatedMarkdown;if(!text)return;
