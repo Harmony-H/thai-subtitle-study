@@ -301,7 +301,11 @@
       $('welcome').classList.add('hidden');$('reader').classList.remove('hidden');render();window.scrollTo({top:0,behavior:'smooth'});
     }
     const apiEndpoints={openai:{models:'https://api.openai.com/v1/models'},anthropic:{models:'https://api.anthropic.com/v1/models'},gemini:{models:'https://generativelanguage.googleapis.com/v1beta/models'},mercury:{base:'https://air.cgu.edu.tw/mercuryapi/v1',models:'https://air.cgu.edu.tw/mercuryapi/v1/models'}};
-    let generationController=null, modelController=null, generatedFileName='thai-subtitle-study.md', generatedMarkdown='',loadedModelsProvider='',loadedModelsKey='';
+    const generationCheckpointKey='thai-subtitle-study-generation';
+    function restoreGenerationCheckpoint() {try{const saved=JSON.parse(sessionStorage.getItem(generationCheckpointKey)||'null');return saved&&Array.isArray(saved.chunks)&&Number.isInteger(saved.nextChunk)?saved:null;}catch(_){return null;}}
+    function persistGenerationCheckpoint() {try{if(generationCheckpoint)sessionStorage.setItem(generationCheckpointKey,JSON.stringify(generationCheckpoint));else sessionStorage.removeItem(generationCheckpointKey);}catch(_){}}
+    let generationController=null, modelController=null, generatedFileName='thai-subtitle-study.md', generatedMarkdown='',generationCheckpoint=restoreGenerationCheckpoint(),loadedModelsProvider='',loadedModelsKey='';
+    if(generationCheckpoint){$('subtitleText').value=generationCheckpoint.subtitle;setGenerationStatus('已還原先前未完成的字幕生成；已完成區塊已保留，載入 API 模型後按生成即可接續。');}
     function clearModels(message){const select=$('model');select.replaceChildren();const option=document.createElement('option');option.value='';option.textContent=message||'請先輸入 API key 並載入模型';select.append(option);select.disabled=true;loadedModelsProvider='';loadedModelsKey='';}
     async function loadAvailableModels() {
       const provider=$('provider').value,token=$('apiKey').value.trim(),status=$('modelStatus'),button=$('loadModels');
@@ -347,6 +351,11 @@
       const expanded=[];
       for(const unit of units) {
         if(unit.length<=maxChars){expanded.push(unit);continue;}
+      const cueLines=unit.split('\n'),cueIndex=cueLines.findIndex(line=>/^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d+)?\s*-->/.test(line));
+        if(cueIndex>=0) {
+          const prefix=cueLines.slice(0,cueIndex+1).join('\n'),body=cueLines.slice(cueIndex+1).join('\n').trim(),parts=splitSubtitleChunks(body,Math.max(1,maxChars-prefix.length-1),1);
+          if(parts.length>1){expanded.push(...parts.map(part=>prefix+'\n'+part));continue;}
+        }
         let fragments=typeof Intl!=='undefined'&&Intl.Segmenter?Array.from(new Intl.Segmenter('th',{granularity:'sentence'}).segment(unit),part=>part.segment.trim()).filter(Boolean):[];
         if(fragments.length<=1){fragments=[];if(typeof Intl!=='undefined'&&Intl.Segmenter){const words=Array.from(new Intl.Segmenter('th',{granularity:'word'}).segment(unit),part=>part.segment);let group='';for(const word of words){if(group&&group.length+word.length>maxChars){fragments.push(group.trim());group='';}group+=word;}if(group)fragments.push(group.trim());}if(fragments.length<=1){fragments=[];let offset=0;while(offset<unit.length){let end=Math.min(offset+maxChars,unit.length);if(end<unit.length){const boundary=unit.lastIndexOf(' ',end);if(boundary>offset+Math.floor(maxChars*0.55))end=boundary;}fragments.push(unit.slice(offset,end).trim());offset=end;}}}
         let fragmentGroup='',fragmentLength=0;for(const fragment of fragments){if(fragmentGroup&&fragmentLength+fragment.length+1>maxChars){expanded.push(fragmentGroup);fragmentGroup='';fragmentLength=0;}fragmentGroup+=(fragmentGroup?' ':'')+fragment;fragmentLength+=fragment.length+1;}if(fragmentGroup)expanded.push(fragmentGroup);
@@ -355,13 +364,32 @@
       for(const unit of expanded) {if(current.length&&(current.length>=maxUnits||length+unit.length+1>maxChars)){chunks.push(current.join('\n\n'));current=[];length=0;}current.push(unit);length+=unit.length+1;}
       if(current.length)chunks.push(current.join('\n\n'));return chunks;
     }
-    function splitMalformedChunk(chunks,index,reason) {
-      const currentChunk=chunks[index],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(80,Math.floor(currentChunk.length/2)),1);
-      if(smallerChunks.length<2||smallerChunks.some(part=>part.length>=currentChunk.length))return false;
-      chunks.splice(index,1,...smallerChunks);
-      setGenerationStatus(reason+'，已將第 '+(index+1)+' 批拆成 '+smallerChunks.length+' 批並自動重試…');
+    function subtitleChunkTimeRange(subtitle) {
+      const matches=Array.from(String(subtitle).matchAll(/((?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d+)?)\s*-->\s*((?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d+)?)/g));
+      if(!matches.length)return '來源未提供時間碼';
+      const normalize=value=>value.replace(',', '.');
+      return normalize(matches[0][1])+'–'+normalize(matches[matches.length-1][2]);
+    }
+    function splitMalformedChunk(checkpoint,index,reason) {
+      const currentChunk=checkpoint.chunks[index];let retryChunks=[];
+      const cuePattern=/^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d+)?\s*-->/;
+      if(currentChunk.subtitle.split('\n').some(line=>cuePattern.test(line))) {
+        const cues=splitSubtitleChunks(currentChunk.subtitle,currentChunk.subtitle.length+1,1);
+        if(cues.length>1)retryChunks=cues;
+        else {
+          const lines=currentChunk.subtitle.split('\n'),cueIndex=lines.findIndex(line=>cuePattern.test(line));
+          const body=lines.slice(cueIndex+1).filter(line=>line.trim()),bodyText=body.join(' ');
+          retryChunks=splitSubtitleChunks(bodyText,Math.max(1,Math.floor(bodyText.length/2)),1);
+          if(retryChunks.length>1){const prefix=lines.slice(0,cueIndex+1).join('\n');retryChunks=retryChunks.map(part=>prefix+'\n'+part);}
+        }
+      } else retryChunks=splitSubtitleChunks(currentChunk.subtitle,Math.max(1,Math.floor(currentChunk.subtitle.length/2)),1);
+      if(retryChunks.length<2||retryChunks.some(part=>part.length>=currentChunk.subtitle.length))return false;
+      checkpoint.chunks.splice(index,1,...retryChunks.map(subtitle=>({subtitle,markdown:'',timeRange:subtitleChunkTimeRange(subtitle)})));
+      persistGenerationCheckpoint();
+      setGenerationStatus(reason+'，已將第 '+(index+1)+' 批拆成 '+retryChunks.length+' 批並自動重試…');
       return true;
     }
+    function markdownSentenceCount(markdown) {return Array.from(String(markdown||'').matchAll(/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/gm)).length;}
     function renumberChunkSentences(markdown,firstNumber) {
       let count=0;const text=markdown.replace(/^(\s{0,3}#{1,4}\s*第\s*)\d+(\s*句)/gm,(whole,prefix,suffix)=>prefix+(firstNumber+count++)+suffix);
       if(!count)throw new Error('回覆沒有符合「### 第 N 句」格式的標題。');return {markdown:text,count:count};
@@ -462,35 +490,36 @@
       if(loadedModelsProvider!==provider||loadedModelsKey!==token){setGenerationStatus('請先輸入目前服務的 API key 並按「載入模型」。',true);clearModels();$('loadModels').focus();return;}
       if(!subtitle){setGenerationStatus('請先貼上字幕或選擇字幕檔。',true);$('subtitleText').focus();return;}
       if(!model){setGenerationStatus('請選擇 AI 模型。',true);$('model').focus();return;}
-      $('generateBtn').disabled=true;$('cancelGenerate').classList.remove('hidden');$('generationProgress').classList.add('active');$('outputActions').classList.add('hidden');generatedMarkdown='';setGenerationStatus('正在讀取 SKILL.md 並整理字幕…');
+      const resume=Boolean(generationCheckpoint&&generationCheckpoint.subtitle===subtitle);
+      if(!resume){generationCheckpoint=null;persistGenerationCheckpoint();generatedMarkdown='';}
+      $('generateBtn').disabled=true;$('cancelGenerate').classList.remove('hidden');$('generationProgress').classList.add('active');$('outputActions').classList.add('hidden');setGenerationStatus(resume?'正在接續未完成區塊，已完成的字幕區塊會保留…':'正在讀取 SKILL.md 並整理字幕…');
       generationController=new AbortController();
       try {
         const skillResponse=await fetch(new URL('thai-subtitle-word-study/SKILL.md',document.baseURI),{cache:'no-cache',signal:generationController.signal});
         if(!skillResponse.ok)throw new Error('無法載入 SKILL.md（HTTP '+skillResponse.status+'）。請確認網站已部署包含技能文件的版本。');
         const skill=await skillResponse.text();if(!skill.trim())throw new Error('SKILL.md 是空檔案，無法依技能生成。');
-        const subtitleChunks=splitSubtitleChunks(subtitle,provider==='gemini'?1200:3200,provider==='gemini'?3:8);if(!subtitleChunks.length)throw new Error('字幕沒有可處理的內容。');
-        const markdownParts=[];let nextSentenceNumber=1,activeModel=model;
-        for(let chunkIndex=0;chunkIndex<subtitleChunks.length;chunkIndex++) {
-          setGenerationStatus('正在處理第 '+(chunkIndex+1)+' / '+subtitleChunks.length+' 個字幕區塊'+(subtitleChunks.length>1?'（每段完成後會自動接續）':'')+'…');
+        if(!generationCheckpoint){const initialChunks=splitSubtitleChunks(subtitle,provider==='gemini'?1200:3200,provider==='gemini'?3:8);if(!initialChunks.length)throw new Error('字幕沒有可處理的內容。');generationCheckpoint={provider,subtitle,chunks:initialChunks.map(text=>({subtitle:text,markdown:'',timeRange:subtitleChunkTimeRange(text)})),nextChunk:0};persistGenerationCheckpoint();}
+        generationCheckpoint.provider=provider;persistGenerationCheckpoint();
+        let activeModel=model;
+        while(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length) {
+          const chunkIndex=generationCheckpoint.nextChunk,currentChunk=generationCheckpoint.chunks[chunkIndex];
+          setGenerationStatus('正在處理第 '+(chunkIndex+1)+' / '+generationCheckpoint.chunks.length+' 個字幕區塊'+(chunkIndex>0?'（已保留之前完成的區塊）':'')+'…');
           let aiResponse,splitReason='';
-          try {aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,subtitleChunks[chunkIndex]),generationController.signal);}
+          try {aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,currentChunk.subtitle),generationController.signal);}
           catch(error) {
             if(provider!=='gemini'||error.code!=='GEMINI_INCOMPLETE')throw error;
             splitReason='Gemini 回覆未完成';
           }
           if(!splitReason&&String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim()==='SUBTITLE_TOO_LONG')splitReason='AI 回覆字幕區塊過長';
           if(splitReason) {
-            const currentChunk=subtitleChunks[chunkIndex],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(80,Math.floor(currentChunk.length/2)),1);
-            if(smallerChunks.length<2)throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，但模型仍無法完成。請手動拆分字幕或改用輸出能力較大的模型。');
-            subtitleChunks.splice(chunkIndex,1,...smallerChunks);
-            setGenerationStatus(splitReason+'，已將第 '+(chunkIndex+1)+' 批拆成 '+smallerChunks.length+' 批並自動重試…');
-            chunkIndex--;continue;
+            if(!splitMalformedChunk(generationCheckpoint,chunkIndex,splitReason))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法按字幕句界再拆小，之前完成的區塊已保留。請改用較高輸出上限的模型或修正這段字幕後重試。');
+            continue;
           }
           let resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
           let chunkMarkdown=String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim();
           if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
             setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊漏了句標題，正在要求 AI 按固定格式重試…');
-            const retryPrompts=generationPrompts(skill,subtitleChunks[chunkIndex]);
+            const retryPrompts=generationPrompts(skill,currentChunk.subtitle);
             retryPrompts.user+='\n\n【格式重試】上一個回覆沒有任何「第 N 句」標題。請重新完整分析這個字幕區塊，嚴格照技能格式輸出；第一行必須是「### 第 1 句」或「### 第 1 句｜時間範圍」，不可輸出前言、程式碼圍欄或其他標題。';
             const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
             const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
@@ -498,13 +527,13 @@
             if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
             resultModel=retryModel;
             if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
-              if(splitMalformedChunk(subtitleChunks,chunkIndex,'句標題重試後仍缺少固定格式')){chunkIndex--;continue;}
+              if(splitMalformedChunk(generationCheckpoint,chunkIndex,'句標題重試後仍缺少固定格式'))continue;
               throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，但重試後仍缺少「### 第 N 句」標題。請縮短字幕或手動分段後重試。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
             }
           }
           if(!hasFixedWordTable(chunkMarkdown)) {
             setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊的詞表欄名或順序不符合固定九欄，正在只重做這一批…');
-            const retryPrompts=generationPrompts(skill,subtitleChunks[chunkIndex]);
+            const retryPrompts=generationPrompts(skill,currentChunk.subtitle);
             retryPrompts.user+='\n\n【固定欄位格式重試】請重新輸出此字幕區塊的完整筆記。每句詞表必須使用以下完全相同的 9 欄，順序不可改、不可合併、不可增減；分隔列也必須剛好有 9 格：\n| '+requiredWordColumns.join(' | ')+' |\n|'+requiredWordColumns.map(()=> '---').join('|')+'|';
             const retryResponse=await requestAI(provider,activeModel,token,retryPrompts,generationController.signal);
             const retryModel=retryResponse&&typeof retryResponse==='object'?retryResponse.model:activeModel;
@@ -512,16 +541,20 @@
             if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
             resultModel=retryModel;
             if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)||!hasFixedWordTable(chunkMarkdown)) {
-              if(splitMalformedChunk(subtitleChunks,chunkIndex,'句標題或固定九欄格式重試後仍不符合')){chunkIndex--;continue;}
+              if(splitMalformedChunk(generationCheckpoint,chunkIndex,'句標題或固定九欄格式重試後仍不符合'))continue;
               throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，重試後仍未符合句標題或 SKILL.md 固定九欄格式。請縮短字幕或手動分段後重試。');
             }
           }
           if(provider==='gemini'&&resultModel!==activeModel){$('model').value=resultModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+resultModel+'。');}
           activeModel=resultModel;
-          const numbered=renumberChunkSentences(chunkMarkdown,nextSentenceNumber);markdownParts.push(numbered.markdown);nextSentenceNumber+=numbered.count;
-          if(chunkIndex<subtitleChunks.length-1)await waitForRetry(700,generationController.signal);
+          const nextSentenceNumber=1+generationCheckpoint.chunks.slice(0,chunkIndex).reduce((total,chunk)=>total+markdownSentenceCount(chunk.markdown),0);
+          const numbered=renumberChunkSentences(chunkMarkdown,nextSentenceNumber);
+          currentChunk.markdown=numbered.markdown+'\n\n> 字幕區塊時間片段：'+currentChunk.timeRange;
+          generationCheckpoint.nextChunk=chunkIndex+1;
+          persistGenerationCheckpoint();
+          if(generationCheckpoint.nextChunk<generationCheckpoint.chunks.length)await waitForRetry(700,generationController.signal);
         }
-        let markdown=markdownParts.join('\n\n');
+        let markdown=generationCheckpoint.chunks.map(chunk=>chunk.markdown).join('\n\n');
         if(markdown==='SUBTITLE_TOO_LONG')throw new Error('字幕太長，AI 無法在一次回覆中完成。請分段輸入字幕後再生成。');
         if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(markdown))throw new Error('AI 回覆沒有符合格式的「第 N 句」標題。請重試或縮短字幕。');
         if(!/\|[^\n]*泰文詞[^\n]*\|/.test(markdown))throw new Error('AI 回覆缺少固定詞表欄位，未提供下載。請重試。');
@@ -536,12 +569,13 @@
         const sourceVideoUrl=youtubeUrlFromText(subtitle);
         if(sourceVideoUrl&&!youtubeUrlFromMarkdown(markdown))markdown='YouTube 網址： '+sourceVideoUrl+'\n\n'+markdown;
         generatedFileName=safeFileName($('subtitleName').textContent==='支援 VTT、SRT、TXT'?'泰語逐句逐詞學習':$('subtitleName').textContent);
-        generatedMarkdown=markdown;$('outputActions').classList.remove('hidden');
+        generatedMarkdown=markdown;generationCheckpoint=null;persistGenerationCheckpoint();$('outputActions').classList.remove('hidden');
         setGenerationStatus('完成：已生成 '+headings.length+' 句。');
       } catch(error) {
-        if(error.name==='AbortError')setGenerationStatus('已取消生成。');
-        else if(/Failed to fetch|NetworkError|Load failed/i.test(error.message))setGenerationStatus('連線失敗。請確認網路、API token 與服務商的瀏覽器 CORS 設定；靜態 GitHub Pages 直接呼叫 API 時可能受瀏覽器跨來源限制。詳細資訊：'+error.message,true);
-        else setGenerationStatus(error.message||'生成失敗，請稍後重試。',true);
+        const preserved=generationCheckpoint&&generationCheckpoint.nextChunk?' 已完成的 '+generationCheckpoint.nextChunk+' 個字幕區塊已保留；再按「生成並整理學習筆記」只會接續未完成部分。':'';
+        if(error.name==='AbortError')setGenerationStatus('已取消生成。'+preserved);
+        else if(/Failed to fetch|NetworkError|Load failed/i.test(error.message))setGenerationStatus('連線失敗。請確認網路、API token 與服務商的瀏覽器 CORS 設定；靜態 GitHub Pages 直接呼叫 API 時可能受瀏覽器跨來源限制。詳細資訊：'+error.message+preserved,true);
+        else setGenerationStatus((error.message||'生成失敗，請稍後重試。')+preserved,true);
       } finally {generationController=null;$('generateBtn').disabled=false;$('cancelGenerate').classList.add('hidden');$('generationProgress').classList.remove('active');}
     }
     let toastTimer; function toast(msg){const t=$('toast');t.textContent=msg;t.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hidden'),3500);}
