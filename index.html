@@ -383,6 +383,17 @@
       if(modelsToTry.length===1)throw new Error('所選 Gemini 模型目前繁忙或暫時無法使用。請稍候再試，或在 Google AI Studio 確認此 API 專案的模型存取狀態。詳細資訊：'+lastTemporaryError);
       throw new Error('Gemini 所選模型及備用模型目前都無法使用。請稍候再試。詳細資訊：'+lastTemporaryError);
     }
+    async function waitForGeminiInteraction(endpoint,token,interaction,signal) {
+      if(!interaction.id)throw new Error('Gemini 回傳處理中狀態，但沒有 interaction ID。');
+      for(let attempt=0;attempt<120&&['in_progress','queued'].includes(interaction.status);attempt++) {
+        await waitForRetry(1000,signal);
+        const response=await fetch(endpoint+'/'+encodeURIComponent(interaction.id),{signal:signal,headers:{'x-goog-api-key':token},cache:'no-store'});
+        try{interaction=await response.json();}catch(_){interaction={};}
+        if(!response.ok)throw new Error(interaction.error&&interaction.error.message?interaction.error.message:'Gemini 互動狀態查詢失敗（HTTP '+response.status+'）。');
+      }
+      if(['in_progress','queued'].includes(interaction.status))throw new Error('Gemini 生成逾時：等待 2 分鐘後仍未完成，請稍後重試。');
+      return interaction;
+    }
     async function requestAI(provider,model,token,prompts,signal) {
       let response,body;
       if(provider==='openai'||provider==='mercury') {
@@ -406,11 +417,27 @@
       }
       const endpoint='https://generativelanguage.googleapis.com/v1beta/interactions';
       const geminiResult=await requestGemini(endpoint,token,model,prompts,signal);body=geminiResult.body;
+      if(['in_progress','queued'].includes(body.status))body=await waitForGeminiInteraction(endpoint,token,body,signal);
       if(body.status==='incomplete')throw new Error('Gemini 回覆未完成，請縮短字幕後再生成。');
       if(body.status==='failed')throw new Error(body.error&&body.error.message?body.error.message:'Gemini 生成失敗。');
-      const outputText=(body.outputs||[]).filter(output=>output.type==='text'&&output.text).map(output=>output.text).join('\n');
-      if(!outputText)throw new Error('Gemini Interactions API 沒有回傳文字內容。');
+      const outputText=extractGeminiOutputText(body);
+      if(!outputText)throw new Error('Gemini 回應中找不到文字。狀態：'+(body.status||'未知')+'；欄位：'+Object.keys(body).join(', ')+'；輸出類型：'+(Array.isArray(body.outputs)?body.outputs.map(output=>output&&output.type||typeof output).join(', ')||'空':'無 outputs 欄位'));
       return {text:outputText,model:geminiResult.model};
+    }
+    function extractGeminiOutputText(body) {
+      const direct=typeof body.output_text==='string'?body.output_text:typeof body.text==='string'?body.text:'';
+      if(direct.trim())return direct.trim();
+      const parts=[],seen=new WeakSet();
+      const add=value=>{if(typeof value==='string'&&value.trim()&&!parts.includes(value.trim()))parts.push(value.trim());};
+      const visit=(value,key='')=>{
+        if(typeof value==='string'){if(['text','output_text','content','output','outputs'].includes(key))add(value);return;}
+        if(Array.isArray(value)){value.forEach(item=>visit(item,key));return;}
+        if(!value||typeof value!=='object')return;
+        if(seen.has(value))return;seen.add(value);
+        for(const childKey of ['text','output_text','content','message','outputs','output','candidates','parts','response','result'])if(childKey in value)visit(value[childKey],childKey);
+      };
+      for(const key of ['outputs','output','content','candidates','parts','response','result'])if(key in body)visit(body[key],key);
+      return parts.join('\n');
     }
     function downloadGenerated() {
       const text=generatedMarkdown;if(!text)return;
