@@ -4,14 +4,14 @@
 
 ## 使用方式
 
-1. 在頁面選擇 OpenAI、Claude（Anthropic）或 Google AI Studio（Gemini），輸入自己的 API token。模型欄預填常用模型名稱，也可自行更改。
+1. 在頁面選擇 OpenAI、Claude（Anthropic）、Google AI Studio（Gemini）或 Mercury（Inception Labs），輸入自己的 API token，再從模型下拉選單挑選模型。
 2. 貼上字幕，或選擇 `.vtt`、`.srt`、`.txt` 檔案。
 3. 按「生成並整理學習筆記」，等待 AI 依技能文件完成逐句翻譯與詞表。
 4. 按「下載 .md」保存筆記，或按「用本頁開始學習」進入逐句閱讀器。中文翻譯在閱讀器中點開才會顯示。
 
 ## Token 與資料
 
-網站不會把 token 寫入儲存空間。Token 和字幕會由目前瀏覽器直接傳送到你選擇的 AI 服務商以處理生成；請只使用你信任的裝置與 API token。此純靜態網站不提供伺服器端代理。Claude 的瀏覽器請求可能受服務商 CORS 設定限制；若連線被瀏覽器阻擋，請查看頁面錯誤訊息或改用其他服務。
+網站不會把 token 寫入儲存空間。Token 和字幕會由目前瀏覽器直接傳送到你選擇的 AI 服務商以處理生成；請只使用你信任的裝置與 API token。此純靜態網站不提供伺服器端代理。Claude、Mercury 或其他服務的瀏覽器請求可能受服務商 CORS 設定限制；若連線被瀏覽器阻擋，請查看頁面錯誤訊息或改用其他服務。Mercury 透過 Inception Labs 的 OpenAI 相容 API 呼叫，目前選單提供 `mercury-coder-small`。
 
 ## 部署到 GitHub Pages
 
