@@ -160,8 +160,9 @@
       seekAndPlay(sentence.startSeconds);
     }
     function seekAndPlay(seconds) {
+      const isPlaying=state.player.getPlayerState()===YT.PlayerState.PLAYING;
       state.player.seekTo(seconds,true);
-      state.player.playVideo();
+      if(!isPlaying)state.player.playVideo();
     }
     function createYoutubePlayer() {
       if(state.player||!state.videoId)return;
