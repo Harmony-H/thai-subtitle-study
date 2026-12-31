@@ -460,19 +460,22 @@
         const markdownParts=[];let nextSentenceNumber=1,activeModel=model;
         for(let chunkIndex=0;chunkIndex<subtitleChunks.length;chunkIndex++) {
           setGenerationStatus('正在處理第 '+(chunkIndex+1)+' / '+subtitleChunks.length+' 個字幕區塊'+(subtitleChunks.length>1?'（每段完成後會自動接續）':'')+'…');
-          let aiResponse;
+          let aiResponse,splitReason='';
           try {aiResponse=await requestAI(provider,activeModel,token,generationPrompts(skill,subtitleChunks[chunkIndex]),generationController.signal);}
           catch(error) {
             if(provider!=='gemini'||error.code!=='GEMINI_INCOMPLETE')throw error;
-            const currentChunk=subtitleChunks[chunkIndex],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(120,Math.floor(currentChunk.length/2)),1);
-            if(smallerChunks.length<2)throw new Error('Gemini 單一字幕仍超出模型可完成的長度。請手動拆開該句，或改選輸出能力較大的模型。'+(error.detail?' API 詳細資料：'+error.detail:''));
+            splitReason='Gemini 回覆未完成';
+          }
+          if(!splitReason&&String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim()==='SUBTITLE_TOO_LONG')splitReason='AI 回覆字幕區塊過長';
+          if(splitReason) {
+            const currentChunk=subtitleChunks[chunkIndex],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(80,Math.floor(currentChunk.length/2)),1);
+            if(smallerChunks.length<2)throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，但模型仍無法完成。請手動拆分字幕或改用輸出能力較大的模型。');
             subtitleChunks.splice(chunkIndex,1,...smallerChunks);
-            setGenerationStatus('Gemini 回覆未完成，已將此批拆成 '+smallerChunks.length+' 批並自動重試…');
+            setGenerationStatus(splitReason+'，已將第 '+(chunkIndex+1)+' 批拆成 '+smallerChunks.length+' 批並自動重試…');
             chunkIndex--;continue;
           }
           let resultModel=aiResponse&&typeof aiResponse==='object'?aiResponse.model:activeModel;
           let chunkMarkdown=String(aiResponse&&typeof aiResponse==='object'?aiResponse.text:aiResponse).trim();
-          if(chunkMarkdown==='SUBTITLE_TOO_LONG')throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊仍太長，未能完成。請再縮短或減少每批字幕內容。');
           if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
             setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊漏了句標題，正在要求 AI 按固定格式重試…');
             const retryPrompts=generationPrompts(skill,subtitleChunks[chunkIndex]);
