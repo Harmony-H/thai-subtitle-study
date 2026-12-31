@@ -355,6 +355,13 @@
       for(const unit of expanded) {if(current.length&&(current.length>=maxUnits||length+unit.length+1>maxChars)){chunks.push(current.join('\n\n'));current=[];length=0;}current.push(unit);length+=unit.length+1;}
       if(current.length)chunks.push(current.join('\n\n'));return chunks;
     }
+    function splitMalformedChunk(chunks,index,reason) {
+      const currentChunk=chunks[index],smallerChunks=splitSubtitleChunks(currentChunk,Math.max(80,Math.floor(currentChunk.length/2)),1);
+      if(smallerChunks.length<2||smallerChunks.some(part=>part.length>=currentChunk.length))return false;
+      chunks.splice(index,1,...smallerChunks);
+      setGenerationStatus(reason+'，已將第 '+(index+1)+' 批拆成 '+smallerChunks.length+' 批並自動重試…');
+      return true;
+    }
     function renumberChunkSentences(markdown,firstNumber) {
       let count=0;const text=markdown.replace(/^(\s{0,3}#{1,4}\s*第\s*)\d+(\s*句)/gm,(whole,prefix,suffix)=>prefix+(firstNumber+count++)+suffix);
       if(!count)throw new Error('回覆沒有符合「### 第 N 句」格式的標題。');return {markdown:text,count:count};
@@ -490,7 +497,10 @@
             chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
             if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
             resultModel=retryModel;
-            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊重試後仍缺少「### 第 N 句」標題。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
+            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)) {
+              if(splitMalformedChunk(subtitleChunks,chunkIndex,'句標題重試後仍缺少固定格式')){chunkIndex--;continue;}
+              throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，但重試後仍缺少「### 第 N 句」標題。請縮短字幕或手動分段後重試。AI 回覆開頭：'+chunkMarkdown.slice(0,180).replace(/\s+/g,' '));
+            }
           }
           if(!hasFixedWordTable(chunkMarkdown)) {
             setGenerationStatus('第 '+(chunkIndex+1)+' 個字幕區塊的詞表欄名或順序不符合固定九欄，正在只重做這一批…');
@@ -501,7 +511,10 @@
             chunkMarkdown=String(retryResponse&&typeof retryResponse==='object'?retryResponse.text:retryResponse).trim();
             if(provider==='gemini'&&retryModel!==activeModel){$('model').value=retryModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+retryModel+'。');}
             resultModel=retryModel;
-            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)||!hasFixedWordTable(chunkMarkdown))throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊重試後，仍未符合句標題或 SKILL.md 固定九欄格式。');
+            if(!/^\s{0,3}#{1,4}\s*第\s*\d+\s*句/m.test(chunkMarkdown)||!hasFixedWordTable(chunkMarkdown)) {
+              if(splitMalformedChunk(subtitleChunks,chunkIndex,'句標題或固定九欄格式重試後仍不符合')){chunkIndex--;continue;}
+              throw new Error('第 '+(chunkIndex+1)+' 個字幕區塊已無法再拆小，重試後仍未符合句標題或 SKILL.md 固定九欄格式。請縮短字幕或手動分段後重試。');
+            }
           }
           if(provider==='gemini'&&resultModel!==activeModel){$('model').value=resultModel;toast('Gemini '+activeModel+' 忙碌，已改用 '+resultModel+'。');}
           activeModel=resultModel;
